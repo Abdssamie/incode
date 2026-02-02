@@ -33,6 +33,11 @@ yargs(hideBin(process.argv))
           describe: "Glob pattern for file filtering (e.g., **/*.ts)",
           type: "string",
         })
+        .option("extensions", {
+          alias: "e",
+          describe: "File extensions to search (comma-separated, e.g., ts,js,py)",
+          type: "string",
+        })
         .option("format", {
           alias: "f",
           describe: "Output format",
@@ -53,6 +58,9 @@ yargs(hideBin(process.argv))
       const skills = argv.skills
         ? (argv.skills as string).split(",").map((s) => s.trim())
         : undefined;
+      const extensions = argv.extensions
+        ? (argv.extensions as string).split(",").map((e) => e.trim())
+        : undefined;
 
       console.log(`\nScanning ${directory}...\n`);
 
@@ -60,6 +68,7 @@ yargs(hideBin(process.argv))
         status: argv.status as string | undefined,
         skills,
         pattern: argv.pattern as string | undefined,
+        extensions,
       });
 
       if (results.length === 0) {

@@ -67,6 +67,7 @@ export interface GrepOptions {
   status?: string;
   skills?: string[];
   pattern?: string; // glob pattern for file filtering
+  extensions?: string[]; // file extensions to search (e.g., ['.ts', '.js'])
 }
 
 /**
@@ -196,6 +197,11 @@ export async function grepCodebase(
   options?: GrepOptions,
 ): Promise<GrepResult[]> {
   const results: GrepResult[] = [];
+  
+  // Use custom extensions if provided, otherwise use default
+  const extensionsToSearch = options?.extensions 
+    ? new Set(options.extensions.map(ext => ext.toLowerCase().startsWith('.') ? ext.toLowerCase() : `.${ext.toLowerCase()}`))
+    : CODE_EXTENSIONS;
 
   async function traverseDirectory(dir: string): Promise<void> {
     try {
@@ -217,8 +223,8 @@ export async function grepCodebase(
             } else if (stats.isFile()) {
               const ext = extname(fullPath).toLowerCase();
               
-              // Check if it's a code file
-              if (CODE_EXTENSIONS.has(ext)) {
+              // Check if it's a code file with the specified extensions
+              if (extensionsToSearch.has(ext)) {
                 // Apply pattern filter if provided
                 if (options?.pattern && !minimatch(fullPath, options.pattern)) {
                   return;
@@ -239,7 +245,7 @@ export async function grepCodebase(
                       if (!metadata.skills || !options.skills.some(skill => metadata.skills?.includes(skill))) {
                         continue;
                       }
-                    }
+                 }
 
                     results.push({
                       filePath: fullPath,

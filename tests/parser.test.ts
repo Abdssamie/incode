@@ -249,7 +249,33 @@ function foo() {
       const results = await grepCodebase(testDir, { pattern: '**/*.ts' })
       
       results.forEach((result: GrepResult) => {
-        expect(result.filePath).toMatch(/\.ts$/)
+        expect(result.filePath.endsWith('.ts')).toBe(true)
+      })
+    })
+
+    it('should filter by file extensions when provided', async () => {
+      const testDir = join(__dirname, 'code-examples')
+      
+      // Only search TypeScript files
+      const tsResults = await grepCodebase(testDir, { extensions: ['ts'] })
+      
+      tsResults.forEach((result: GrepResult) => {
+        expect(result.filePath.endsWith('.ts')).toBe(true)
+      })
+      
+      // Only search Python files
+      const pyResults = await grepCodebase(testDir, { extensions: ['.py'] })
+      
+      pyResults.forEach((result: GrepResult) => {
+        expect(result.filePath.endsWith('.py')).toBe(true)
+      })
+      
+      // Search multiple extensions
+      const multiResults = await grepCodebase(testDir, { extensions: ['ts', 'py'] })
+      
+      multiResults.forEach((result: GrepResult) => {
+        const isValidExt = result.filePath.endsWith('.ts') || result.filePath.endsWith('.py')
+        expect(isValidExt).toBe(true)
       })
     })
 
