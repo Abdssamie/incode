@@ -1,0 +1,404 @@
+import { readFileSync, readdirSync, statSync } from "fs";
+import { join, extname } from "path";
+import { minimatch } from "minimatch";
+
+export type Status = "done" | "in-progress" | "todo" | "deprecated";
+
+/**
+ * Represents a metadata block extracted from code comments
+ */
+export interface MetadataBlock {
+  id?: string;
+  status?: Status;
+  deps?: string[];
+  spec?: string;
+  skills?: string[];
+  [key: string]: any; // Allow additional custom fields
+}
+
+/**
+ * Represents metadata with its location in a file
+ */
+export interface MetadataWithLocation {
+  metadata: MetadataBlock;
+  lineNumber: number;
+  rawComment: string;
+}
+
+/**
+ * Result from grepping the codebase
+ */
+export interface GrepResult {
+  filePath: string;
+  metadata: MetadataBlock;
+  lineNumber: number;
+  rawComment: string;
+}
+
+/**
+ * Options for filtering grep results
+ */
+export interface GrepOptions {
+  status?: string;
+  skills?: string[];
+  pattern?: string; // glob pattern for file filtering
+}
+
+/**
+ * Parses a comment block and extracts metadata using @tag: value format
+ *
+ * Example:
+ *   // @status: in-progress
+ *   // @deps: ["auth-provider", "db-client"]
+ *   // @spec: This module handles user session validation.
+ *
+ * @param commentBlock - The comment block to parse
+ * @returns Parsed metadata object or null if no metadata found
+ */
+export function parseCommentBlock(commentBlock: string): MetadataBlock | null {
+  // Clean the comment block by removing comment markers
+  const cleanedBlock = commentBlock
+    .split('\n')
+    .map(line => {
+      let cleaned = line.trim();
+      // Remove common comment markers
+      cleaned = cleaned.replace(/^\/\*\*?/, ''); // Remove /* or /**
+      cleaned = cleaned.replace(/^\*\//, '');     // Remove */
+      cleaned = cleaned.replace(/^\*\s?/, '');    // Remove leading * (JSDoc style)
+      cleaned = cleaned.replace(/^\/\/\/?/, '');  // Remove // or ///
+      cleaned = cleaned.replace(/^#/, '');        // Remove # (Python/Shell style)
+      return cleaned.trim();
+    })
+    .join('\n');
+
+  // finding id tag
+  const id: string | undefined = cleanedBlock.match(/@id:\s*([^\s\n]+)/)?.[1];
+
+  // finding status tag
+  const status: Status = cleanedBlock.match(
+    /@status:\s*(done|in-progress|todo|deprecated)/,
+  )?.[1] as Status;
+
+  // finding deps tag
+  const depsMatch = cleanedBlock.match(/@deps:\s*\[([^\]]*)\]/);
+  let deps: string[] | undefined = undefined;
+  
+  if (depsMatch && depsMatch[1] !== undefined) {
+    const depsString = depsMatch[1].trim();
+    if (depsString.length === 0) {
+      deps = [];
+    } else {
+      deps = depsString.split(",").map((s) => s.trim().replace(/^["']|["']$/g, "")).filter(s => s.length > 0);
+    }
+  }
+
+  // finding spec tag (supports multiline)
+  let spec: string | undefined = cleanedBlock.match(
+    /@spec:\s*([\s\S]*?)(?=\n\s*@\w+:|$)/,
+  )?.[1];
+
+  // Clean up spec: remove extra whitespace and normalize line breaks
+  if (spec) {
+    spec = spec
+      .split('\n')
+      .map(line => line.trim())
+      .filter(line => line.length > 0)
+      .join(' ')
+      .trim();
+  }
+
+  spec = spec && spec.length > 0 ? spec : undefined;
+
+  // finding skills tag
+  const skillsMatch = cleanedBlock.match(/@skills:\s*\[([^\]]*)\]/);
+  let skills: string[] | undefined = undefined;
+  
+  if (skillsMatch && skillsMatch[1] !== undefined) {
+    const skillsString = skillsMatch[1].trim();
+    if (skillsString.length === 0) {
+      skills = [];
+    } else {
+      skills = skillsString.split(",").map((s) => s.trim().replace(/^["']|["']$/g, "")).filter(s => s.length > 0);
+    }
+  }
+
+  // Return null if no metadata tags were found
+  if (!id && !status && !deps && !spec && !skills) {
+    return null;
+  }
+
+  return {
+    id,
+    status,
+    deps,
+    spec,
+    skills,
+  };
+}
+
+/**
+ * Extracts all metadata blocks from file content
+ *
+ * @param fileContent - The content of the file to parse
+ * @returns Array of metadata blocks with their locations
+ */
+export function extractMetadata(fileContent: string): MetadataWithLocation[] {
+  const results: MetadataWithLocation[] = [];
+  const commentBlocks = extractCommentBlocks(fileContent);
+
+  for (const { block, lineNumber } of commentBlocks) {
+    const metadata = parseCommentBlock(block);
+    
+    // Only include blocks that have at least one metadata tag
+    if (metadata && Object.keys(metadata).some(key => metadata[key] !== undefined)) {
+      results.push({
+        metadata,
+        lineNumber,
+        rawComment: block,
+      });
+    }
+  }
+
+  return results;
+}
+
+/**
+ * Recursively greps a codebase directory for metadata blocks
+ *
+ * @param directory - The directory to search
+ * @param options - Optional filtering options
+ * @returns Array of grep results with file paths and metadata
+ */
+export async function grepCodebase(
+  directory: string,
+  options?: GrepOptions,
+): Promise<GrepResult[]> {
+  const results: GrepResult[] = [];
+  
+  // Common code file extensions
+  const codeExtensions = new Set([
+    '.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs',
+    '.py', '.rb', '.java', '.c', '.cpp', '.cc', '.cxx', '.h', '.hpp',
+    '.cs', '.go', '.rs', '.php', '.swift', '.kt', '.kts',
+    '.scala', '.sh', '.bash', '.zsh', '.fish',
+    '.vue', '.svelte', '.astro',
+    '.sql', '.r', '.m', '.mm',
+    '.dart', '.lua', '.pl', '.pm',
+  ]);
+
+  function traverseDirectory(dir: string) {
+    try {
+      const entries = readdirSync(dir);
+
+      for (const entry of entries) {
+        const fullPath = join(dir, entry);
+        
+        try {
+          const stat = statSync(fullPath);
+
+          if (stat.isDirectory()) {
+            // Skip common directories that shouldn't be searched
+            if (!['node_modules', '.git', 'dist', 'build', '.next', 'coverage', '.cache'].includes(entry)) {
+              traverseDirectory(fullPath);
+            }
+          } else if (stat.isFile()) {
+            const ext = extname(fullPath).toLowerCase();
+            
+            // Check if it's a code file
+            if (codeExtensions.has(ext)) {
+              // Apply pattern filter if provided
+              if (options?.pattern) {
+                if (!minimatch(fullPath, options.pattern)) {
+                  continue;
+                }
+              }
+
+              try {
+                const content = readFileSync(fullPath, 'utf-8');
+                const metadataBlocks = extractMetadata(content);
+
+                for (const { metadata, lineNumber, rawComment } of metadataBlocks) {
+                  // Apply status filter
+                  if (options?.status && metadata.status !== options.status) {
+                    continue;
+                  }
+
+                  // Apply skills filter
+                  if (options?.skills && options.skills.length > 0) {
+                    if (!metadata.skills || !options.skills.some(skill => metadata.skills?.includes(skill))) {
+                      continue;
+                    }
+                  }
+
+                  results.push({
+                    filePath: fullPath,
+                    metadata,
+                    lineNumber,
+                    rawComment,
+                  });
+                }
+              } catch (error) {
+                // Silently skip files that can't be read (e.g., binary files, permission issues)
+                console.warn(`Warning: Could not read file ${fullPath}:`, error);
+              }
+            }
+          }
+        } catch (error) {
+          // Skip entries that can't be accessed
+          console.warn(`Warning: Could not access ${fullPath}:`, error);
+        }
+      }
+    } catch (error) {
+      // Silently skip directories that can't be read (e.g., missing, permission issues)
+      // Don't log error for missing directories to avoid noise in tests
+    }
+  }
+
+  traverseDirectory(directory);
+  return results;
+}
+
+/**
+ * Helper: Detects if a line is inside a string literal
+ */
+function isInStringLiteral(content: string, position: number): boolean {
+  let inSingleQuote = false;
+  let inDoubleQuote = false;
+  let inBacktick = false;
+  let escaped = false;
+
+  for (let i = 0; i < position; i++) {
+    const char = content[i];
+    
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+
+    if (char === '\\') {
+      escaped = true;
+      continue;
+    }
+
+    if (char === "'" && !inDoubleQuote && !inBacktick) {
+      inSingleQuote = !inSingleQuote;
+    } else if (char === '"' && !inSingleQuote && !inBacktick) {
+      inDoubleQuote = !inDoubleQuote;
+    } else if (char === '`' && !inSingleQuote && !inDoubleQuote) {
+      inBacktick = !inBacktick;
+    }
+  }
+
+  return inSingleQuote || inDoubleQuote || inBacktick;
+}
+
+/**
+ * Helper: Extracts comment blocks from content
+ */
+function extractCommentBlocks(
+  content: string,
+): Array<{ block: string; lineNumber: number }> {
+  const blocks: Array<{ block: string; lineNumber: number }> = [];
+  const lines = content.split('\n');
+  let currentOffset = 0;
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i] ?? '';
+    
+    if (line.trim().length === 0) {
+      currentOffset += line.length + 1;
+      i++;
+      continue;
+    }
+    
+    const trimmedLine = line.trim();
+    
+    // Check if we're in a string literal at the start of this line
+    if (isInStringLiteral(content, currentOffset + line.indexOf(trimmedLine))) {
+      currentOffset += line.length + 1;
+      i++;
+      continue;
+    }
+
+    // Multi-line comment blocks (/* */ or /** */)
+    if (trimmedLine.startsWith('/*') || trimmedLine.startsWith('/**')) {
+      let block = '';
+      const startLine = i;
+      let foundEnd = false;
+
+      while (i < lines.length) {
+        const currentLine = lines[i] ?? '';
+        
+        block += currentLine + '\n';
+        
+        if (currentLine.includes('*/')) {
+          foundEnd = true;
+          currentOffset += currentLine.length + 1;
+          i++;
+          break;
+        }
+        currentOffset += currentLine.length + 1;
+        i++;
+      }
+
+      if (foundEnd) {
+        blocks.push({ block: block.trim(), lineNumber: startLine + 1 });
+      }
+      continue;
+    }
+
+    // Consecutive single-line comments (//, ///, #)
+    if (trimmedLine.startsWith('//') || trimmedLine.startsWith('///') || trimmedLine.startsWith('#')) {
+      let block = '';
+      const startLine = i;
+      const commentPrefix = trimmedLine.startsWith('#') ? '#' : '//';
+
+      while (i < lines.length) {
+        const currentLine = lines[i] ?? '';
+        const currentTrimmed = currentLine.trim();
+        
+        // Check for the same comment style
+        const isComment = commentPrefix === '#' 
+          ? currentTrimmed.startsWith('#')
+          : (currentTrimmed.startsWith('//') || currentTrimmed.startsWith('///'));
+
+        if (!isComment) {
+          break;
+        }
+
+        block += currentLine + '\n';
+        currentOffset += currentLine.length + 1;
+        i++;
+      }
+
+      blocks.push({ block: block.trim(), lineNumber: startLine + 1 });
+      continue;
+    }
+
+    currentOffset += line.length + 1;
+    i++;
+  }
+
+  return blocks;
+}
+
+/**
+ * Helper: Parses a value from string (handles arrays, booleans, numbers, strings)
+ */
+function parseValue(value: string): any {
+  const trimmed = value.trim();
+
+  // Try to parse as JSON first (handles arrays, objects, booleans, numbers, null)
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    // If JSON parsing fails, return as string
+    // Remove surrounding quotes if present
+    if ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+        (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
+      return trimmed.slice(1, -1);
+    }
+    return trimmed;
+  }
+}

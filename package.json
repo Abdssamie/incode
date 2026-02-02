@@ -1,0 +1,24 @@
+{
+  "name": "incode",
+  "module": "index.ts",
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/yargs": "^17.0.35",
+    "vitest": "^4.0.18"
+  },
+  "scripts": {
+    "test": "vitest",
+    "coverage": "vitest run --coverage"
+  },
+  "bin": {
+    "incode": "./index.ts"
+  },
+  "peerDependencies": {
+    "typescript": "^5"
+  },
+  "type": "module",
+  "dependencies": {
+    "minimatch": "^10.1.1",
+    "yargs": "^18.0.0"
+  }
+}
