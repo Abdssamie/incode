@@ -11,6 +11,24 @@ const REGEX_DEPS = /@deps:\s*\[([^\]]*)\]/;
 const REGEX_SPEC = /@spec:\s*([\s\S]*?)(?=\n\s*@\w+:|$)/;
 const REGEX_SKILLS = /@skills:\s*\[([^\]]*)\]/;
 
+// Configuration: Code file extensions to search
+const CODE_EXTENSIONS = new Set([
+  '.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs',
+  '.py', '.rb', '.java', '.c', '.cpp', '.cc', '.cxx', '.h', '.hpp',
+  '.cs', '.go', '.rs', '.php', '.swift', '.kt', '.kts',
+  '.scala', '.sh', '.bash', '.zsh', '.fish',
+  '.vue', '.svelte', '.astro',
+  '.sql', '.r', '.m', '.mm',
+  '.dart', '.lua', '.pl', '.pm',
+]);
+
+// Configuration: Directories to skip during traversal
+const SKIP_DIRECTORIES = new Set([
+  'node_modules', '.git', 'dist', 'build', '.next', 
+  'coverage', '.cache', '.vscode', '.idea', 'out',
+  'target', 'bin', 'obj', '__pycache__', '.pytest_cache',
+]);
+
 /**
  * Represents a metadata block extracted from code comments
  */
@@ -178,20 +196,6 @@ export async function grepCodebase(
   options?: GrepOptions,
 ): Promise<GrepResult[]> {
   const results: GrepResult[] = [];
-  
-  // Common code file extensions
-  const codeExtensions = new Set([
-    '.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs',
-    '.py', '.rb', '.java', '.c', '.cpp', '.cc', '.cxx', '.h', '.hpp',
-    '.cs', '.go', '.rs', '.php', '.swift', '.kt', '.kts',
-    '.scala', '.sh', '.bash', '.zsh', '.fish',
-    '.vue', '.svelte', '.astro',
-    '.sql', '.r', '.m', '.mm',
-    '.dart', '.lua', '.pl', '.pm',
-  ]);
-
-  // Directories to skip
-  const skipDirs = new Set(['node_modules', '.git', 'dist', 'build', '.next', 'coverage', '.cache']);
 
   async function traverseDirectory(dir: string): Promise<void> {
     try {
@@ -207,14 +211,14 @@ export async function grepCodebase(
 
             if (stats.isDirectory()) {
               // Skip common directories that shouldn't be searched
-              if (!skipDirs.has(entry)) {
+              if (!SKIP_DIRECTORIES.has(entry)) {
                 await traverseDirectory(fullPath);
               }
             } else if (stats.isFile()) {
               const ext = extname(fullPath).toLowerCase();
               
               // Check if it's a code file
-              if (codeExtensions.has(ext)) {
+              if (CODE_EXTENSIONS.has(ext)) {
                 // Apply pattern filter if provided
                 if (options?.pattern && !minimatch(fullPath, options.pattern)) {
                   return;
@@ -267,16 +271,23 @@ export async function grepCodebase(
 }
 
 /**
- * Helper: Detects if a line is inside a string literal
+ * Helper: Builds a map of positions that are inside string literals
+ * This is more efficient than checking each position individually (O(n) vs O(n²))
  */
-function isInStringLiteral(content: string, position: number): boolean {
+function buildStringLiteralMap(content: string): Set<number> {
+  const stringPositions = new Set<number>();
   let inSingleQuote = false;
   let inDoubleQuote = false;
   let inBacktick = false;
   let escaped = false;
 
-  for (let i = 0; i < position; i++) {
+  for (let i = 0; i < content.length; i++) {
     const char = content[i];
+    
+    // Mark current position if inside a string
+    if (inSingleQuote || inDoubleQuote || inBacktick) {
+      stringPositions.add(i);
+    }
     
     if (escaped) {
       escaped = false;
@@ -297,7 +308,7 @@ function isInStringLiteral(content: string, position: number): boolean {
     }
   }
 
-  return inSingleQuote || inDoubleQuote || inBacktick;
+  return stringPositions;
 }
 
 /**
@@ -308,6 +319,10 @@ function extractCommentBlocks(
 ): Array<{ block: string; lineNumber: number }> {
   const blocks: Array<{ block: string; lineNumber: number }> = [];
   const lines = content.split('\n');
+  
+  // Build string literal map once for O(n) instead of O(n²)
+  const stringLiteralMap = buildStringLiteralMap(content);
+  
   let currentOffset = 0;
   let i = 0;
 
@@ -323,7 +338,8 @@ function extractCommentBlocks(
     const trimmedLine = line.trim();
     
     // Check if we're in a string literal at the start of this line
-    if (isInStringLiteral(content, currentOffset + line.indexOf(trimmedLine))) {
+    const position = currentOffset + line.indexOf(trimmedLine);
+    if (stringLiteralMap.has(position)) {
       currentOffset += line.length + 1;
       i++;
       continue;
