@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { parseCommentBlock, extractMetadata, grepCodebase, type MetadataBlock, type GrepResult } from '../src/parser'
+import { parseCommentBlock, extractMetadata, grepCodebase } from '../src/parser'
+import { type MetadataBlock, type GrepResult } from "../src/interfaces"
 import { join } from 'path'
 
 describe('Comment Block Parser - TDD', () => {
@@ -7,8 +8,10 @@ describe('Comment Block Parser - TDD', () => {
     it('should parse inline comment tags (@key: value format)', () => {
       const input = `
 /**
- * @status: in-progress
+ * @priority: high
+ * @progress: 75
  * @deps: ["auth-provider", "db-client"]
+ * @tests: ["auth.test.ts"]
  * @spec: This module handles user session validation.
  * @skills: ["typescript", "security"]
  */
@@ -16,32 +19,36 @@ describe('Comment Block Parser - TDD', () => {
       const result = parseCommentBlock(input)
       
       expect(result).toEqual({
-        status: 'in-progress',
+        priority: 'high',
+        progress: 75,
         deps: ['auth-provider', 'db-client'],
+        tests: ['auth.test.ts'],
         spec: 'This module handles user session validation.',
         skills: ['typescript', 'security']
       })
     })
 
     it('should parse single-line comments with tags', () => {
-      const input = `// @status: done\n// @spec: check if token length is > 0`
+      const input = `// @priority: medium\n// @progress: 50\n// @spec: check if token length is > 0`
       
       const result = parseCommentBlock(input)
       
       expect(result).toEqual({
-        status: 'done',
+        priority: 'medium',
+        progress: 50,
         spec: 'check if token length is > 0'
       })
     })
 
     it('should parse Python-style comments', () => {
-      const input = `# @id: 45ho\n# @status: todo\n# @deps: ["pandas", "numpy"]\n# @skills: ["data-science", "python"]`
+      const input = `# @id: 45ho\n# @priority: low\n# @progress: 100\n# @deps: ["pandas", "numpy"]\n# @skills: ["data-science", "python"]`
       
       const result = parseCommentBlock(input)
       
       expect(result).toEqual({
         id: '45ho',
-        status: 'todo',
+        priority: 'low',
+        progress: 100,
         deps: ['pandas', 'numpy'],
         skills: ['data-science', 'python']
       })
@@ -67,7 +74,8 @@ describe('Comment Block Parser - TDD', () => {
     it('should handle multiline spec values', () => {
       const input = `
 /**
- * @status: in-progress
+ * @priority: high
+ * @progress: 80
  * @spec: This is a long specification
  *        that spans multiple lines
  *        and should be concatenated
@@ -77,6 +85,8 @@ describe('Comment Block Parser - TDD', () => {
       
       expect(result?.spec).toContain('long specification')
       expect(result?.spec).toContain('multiple lines')
+      expect(result?.priority).toBe('high')
+      expect(result?.progress).toBe(80)
     })
 
     it('should handle empty arrays', () => {
@@ -104,10 +114,10 @@ describe('Comment Block Parser - TDD', () => {
       expect(result?.deps).toEqual(['test'])
     })
 
-    it('should be case-sensitive and ignore @Status vs @status', () => {
-      const input = `// @Status: done`
+    it('should be case-sensitive and ignore @Priority vs @priority', () => {
+      const input = `// @Priority: high`
       const result = parseCommentBlock(input)
-      expect(result?.status).toBeUndefined()
+      expect(result?.priority).toBeUndefined()
     })
 
     it('should handle mixed quotes in array tags', () => {
@@ -133,19 +143,44 @@ describe('Comment Block Parser - TDD', () => {
       const result = parseCommentBlock(input)
       expect(result?.deps).toEqual(['a', 'b'])
     })
+
+    it('should parse progress as integer', () => {
+      const input = `// @progress: 85`
+      const result = parseCommentBlock(input)
+      expect(result?.progress).toBe(85)
+      expect(typeof result?.progress).toBe('number')
+    })
+
+    it('should parse tests array correctly', () => {
+      const input = `// @tests: ["test1.ts", "test2.spec.ts", "integration/test3.ts"]`
+      const result = parseCommentBlock(input)
+      expect(result?.tests).toEqual(['test1.ts', 'test2.spec.ts', 'integration/test3.ts'])
+    })
+
+    it('should handle all priority levels', () => {
+      const highInput = `// @priority: high`
+      const mediumInput = `// @priority: medium`
+      const lowInput = `// @priority: low`
+      
+      expect(parseCommentBlock(highInput)?.priority).toBe('high')
+      expect(parseCommentBlock(mediumInput)?.priority).toBe('medium')
+      expect(parseCommentBlock(lowInput)?.priority).toBe('low')
+    })
   })
 
   describe('extractMetadata', () => {
     it('should extract metadata from a file with multiple comment blocks', () => {
       const fileContent = `
 /**
- * @status: in-progress
+ * @priority: high
+ * @progress: 75
  * @deps: ["auth-provider", "db-client"]
  * @spec: This module handles user session validation.
  * @skills: ["typescript", "security"]
  */
 function validateSession(token: string): boolean {
-  // @status: done
+  // @priority: low
+  // @progress: 100
   // @spec: check if token length is > 0
   return token.length > 0;
 }
@@ -153,19 +188,23 @@ function validateSession(token: string): boolean {
       const results = extractMetadata(fileContent)
       
       expect(results).toHaveLength(2)
-      expect(results[0]!.metadata.status).toBe('in-progress')
-      expect(results[1]!.metadata.status).toBe('done')
+      expect(results[0]!.metadata.priority).toBe('high')
+      expect(results[0]!.metadata.progress).toBe(75)
+      expect(results[1]!.metadata.priority).toBe('low')
+      expect(results[1]!.metadata.progress).toBe(100)
     })
 
     it('should include line numbers for each metadata block', () => {
       const fileContent = `
 /**
- * @status: in-progress
+ * @priority: high
+ * @progress: 50
  * @spec: First block
  */
 function foo() {}
 
-// @status: done
+// @priority: medium
+// @progress: 80
 // @spec: Second block
 function bar() {}
 `
@@ -180,7 +219,7 @@ function bar() {}
     it('should not extract tags from string literals', () => {
       const fileContent = `
 const path = "C:/users/tags/#not-a-comment"
-const comment = "// @status: fake"
+const comment = "// @priority: fake"
 `
       const results = extractMetadata(fileContent)
       
@@ -190,7 +229,8 @@ const comment = "// @status: fake"
     it('should handle C# XML documentation comments', () => {
       const fileContent = `
 /// <summary>
-/// @status: done
+/// @priority: high
+/// @progress: 90
 /// @deps: ["System.Text.Json"]
 /// @skills: ["csharp", "dotnet"]
 /// </summary>
@@ -199,21 +239,24 @@ public class Parser {}
       const results = extractMetadata(fileContent)
       
       expect(results).toHaveLength(1)
-      expect(results[0]!.metadata.status).toBe('done')
+      expect(results[0]!.metadata.priority).toBe('high')
+      expect(results[0]!.metadata.progress).toBe(90)
       expect(results[0]!.metadata.deps).toContain('System.Text.Json')
     })
 
     it('should handle C-style block comments', () => {
       const fileContent = `
 /* @spec: Multiline block comment test 
-   @status: in-progress
+   @priority: medium
+   @progress: 60
 */
 public void Parse() {}
 `
       const results = extractMetadata(fileContent)
       
       expect(results).toHaveLength(1)
-      expect(results[0]!.metadata.status).toBe('in-progress')
+      expect(results[0]!.metadata.priority).toBe('medium')
+      expect(results[0]!.metadata.progress).toBe(60)
     })
 
     it('should return empty array for files with no metadata', () => {
@@ -230,7 +273,7 @@ function foo() {
 
     it('should ignore comments inside strings containing escaped quotes', () => {
       const fileContent = `
-const str = "This has a \\"quote\\" and // @status: todo inside";
+const str = "This has a \\"quote\\" and // @priority: todo inside";
 `
       const results = extractMetadata(fileContent)
       expect(results).toHaveLength(0)
@@ -261,13 +304,13 @@ const str = "This has a \\"quote\\" and // @status: todo inside";
       })
     })
 
-    it('should filter by status if provided', async () => {
+    it('should filter by priority if provided', async () => {
       const testDir = join(__dirname, 'code-examples')
       
-      const results = await grepCodebase(testDir, { status: 'in-progress' })
+      const results = await grepCodebase(testDir, { priority: 'high' })
       
       results.forEach((result: GrepResult) => {
-        expect(result.metadata.status).toBe('in-progress')
+        expect(result.metadata.priority).toBe('high')
       })
     })
 
@@ -317,6 +360,30 @@ const str = "This has a \\"quote\\" and // @status: todo inside";
       })
     })
 
+    it('should filter by progress range', async () => {
+      const testDir = join(__dirname, 'code-examples')
+      
+      const results = await grepCodebase(testDir, { minProgress: 50, maxProgress: 100 })
+      
+      results.forEach((result: GrepResult) => {
+        if (result.metadata.progress !== undefined) {
+          expect(result.metadata.progress).toBeGreaterThanOrEqual(50)
+          expect(result.metadata.progress).toBeLessThanOrEqual(100)
+        }
+      })
+    })
+
+    it('should filter by hasTests flag', async () => {
+      const testDir = join(__dirname, 'code-examples')
+      
+      const resultsWithTests = await grepCodebase(testDir, { hasTests: true })
+      
+      resultsWithTests.forEach((result: GrepResult) => {
+        expect(result.metadata.tests).toBeDefined()
+        expect(result.metadata.tests!.length).toBeGreaterThan(0)
+      })
+    })
+
     it('should handle empty directories gracefully', async () => {
       const emptyDir = join(__dirname, 'empty-test-dir')
       
@@ -342,14 +409,17 @@ const str = "This has a \\"quote\\" and // @status: todo inside";
       const results = await grepCodebase(testDir)
       const tasks = results.map((r: GrepResult) => ({
         file: r.filePath,
-        status: r.metadata.status,
+        priority: r.metadata.priority,
+        progress: r.metadata.progress,
         spec: r.metadata.spec,
         line: r.lineNumber
       }))
       
       expect(tasks.length).toBeGreaterThan(0)
       tasks.forEach((task: any) => {
-        expect(['todo', 'in-progress', 'done']).toContain(task.status)
+        if (task.priority) {
+          expect(['high', 'medium', 'low']).toContain(task.priority)
+        }
       })
     })
 

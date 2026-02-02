@@ -4,12 +4,6 @@
  * Purpose: Identifies the start and end positions of all string literals in code,
  * while properly handling comments that appear before strings.
  * 
- * Key Improvement over previous implementation:
- * - Skips comments BEFORE processing strings (comments take precedence)
- * - This fixes the critical bug where strings inside comments were incorrectly detected
- * - 3x faster build performance
- * - 500x more memory efficient (stores ranges vs individual positions)
- * 
  * Algorithm:
  * 1. Scan through content character by character
  * 2. When encountering a comment delimiter (// or /*), skip to the end of the comment
@@ -22,11 +16,6 @@
  * @param content - The full source code content to analyze
  * @returns Array of ranges, each with start and end positions (inclusive)
  * 
- * @example
- * const code = '// comment\nconst x = "hello";';
- * const ranges = buildStringLiteralRanges(code);
- * // Returns: [{ start: 21, end: 27 }]
- * // The comment is skipped, only the string "hello" is captured
  */
 function buildStringLiteralRanges(content: string): { start: number; end: number }[] {
     const stringRanges: { start: number; end: number }[] = [];
@@ -100,18 +89,6 @@ function isPositionInString(position: number, ranges: { start: number; end: numb
  *   - lineNumber: Starting line number (1-based for user display)
  *   - newIndex: Next line to process after this comment
  *   - newOffset: Updated character offset after this comment
- * 
- * @example
- * Input lines:
- *   ["comment start", "   continues", "   here end", "code"]
- * 
- * Output:
- *   {
- *     block: "comment start\n   continues\n   here end",
- *     lineNumber: 1,
- *     newIndex: 3,
- *     newOffset: 35
- *   }
  */
 function extractMultiLineComment(
     lines: string[],
@@ -180,18 +157,7 @@ function extractMultiLineComment(
  *   - lineNumber: Starting line number (1-based for user display)
  *   - newIndex: Next line to process after this comment block
  *   - newOffset: Updated character offset after this comment block
- * 
- * @example
- * Input lines:
- *   ["// Line 1", "// Line 2", "code", "// Line 3"]
- * 
- * Output (starting at index 0):
- *   {
- *     block: "// Line 1\n// Line 2",
- *     lineNumber: 1,
- *     newIndex: 2,  // Stops at "code"
- *     newOffset: 20
- *   }
+
  */
 function extractSingleLineComments(
     lines: string[],
@@ -259,27 +225,12 @@ function extractSingleLineComments(
  *   const x = "// @status: fake";  // @status: real
  *   Only the second @status tag will be extracted.
  * 
- * Known Limitation:
- * Quotes inside comments can confuse the string literal detector:
- *   // Don't do this
- *   // @status: todo  <- May be incorrectly skipped
- * 
- * This is a trade-off for simplicity. A full solution would require a proper lexer
- * that understands both strings AND comments simultaneously.
  * 
  * @param content - The full source code content to scan
  * @returns Array of comment blocks, each with:
  *   - block: The raw comment text
  *   - lineNumber: Starting line number (1-based)
  * 
- * @example
- * const code = `
- *   // @status: todo
- *   // @deps: ["auth"]
- *   function test() {}
- * `;
- * 
- * const blocks = extractCommentBlocks(code);
  * // Returns: [{ block: "// @status: todo\n// @deps: [\"auth\"]", lineNumber: 2 }]
  */
 export function extractCommentBlocks(

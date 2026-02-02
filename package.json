@@ -1,17 +1,40 @@
 {
   "name": "incode",
-  "module": "index.ts",
+  "version": "0.1.0",
+  "description": "Metadata-in-code tracking framework for AI coding agents",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "require": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "incode": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "vitest",
+    "coverage": "vitest run --coverage",
+    "build": "bunup",
+    "build:binary": "bun build --compile index.ts --outfile incode",
+    "build:binary:linux": "bun build --compile --target=bun-linux-x64 index.ts --outfile incode-linux",
+    "build:binary:macos": "bun build --compile --target=bun-darwin-x64 index.ts --outfile incode-macos",
+    "build:binary:windows": "bun build --compile --target=bun-windows-x64 index.ts --outfile incode-windows.exe",
+    "build:all": "bun run build:binary:linux && bun run build:binary:macos && bun run build:binary:windows",
+    "prepublishOnly": "bun run build && bun test"
+  },
   "devDependencies": {
     "@types/bun": "latest",
     "@types/yargs": "^17.0.35",
+    "bunup": "^0.16.22",
     "vitest": "^4.0.18"
-  },
-  "scripts": {
-    "test": "vitest",
-    "coverage": "vitest run --coverage"
-  },
-  "bin": {
-    "incode": "./index.ts"
   },
   "peerDependencies": {
     "typescript": "^5"

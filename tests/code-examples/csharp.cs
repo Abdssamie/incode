@@ -1,12 +1,17 @@
 namespace App.Utils {
     /// <summary>
-    /// @status: done
+    /// @id: csharp-parser
+    /// @priority: high
+    /// @progress: 90
     /// @deps: ["System.Text.Json"]
+    /// @tests: ["ParserTests.cs"]
     /// @skills: ["csharp", "dotnet"]
     /// </summary>
     public class Parser {
-        /* @spec: Multiline block comment test 
-           @status: in-progress
+        /* @id: parse-method
+           @priority: medium
+           @progress: 50
+           @spec: Multiline block comment test 
         */
         public void Parse() {}
     }

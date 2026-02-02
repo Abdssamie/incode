@@ -1,82 +1,35 @@
-import { readFile, readdir, stat } from "fs/promises";
+import { readdir, stat } from "fs/promises";
 import { join, extname } from "path";
-import { minimatch } from "minimatch";
 import { parseArrayTag } from "./helpers/parseArrayTag";
 import { extractCommentBlocks } from "./helpers/extractCommentBlocks";
-
-export type Status = "done" | "in-progress" | "todo" | "deprecated";
-
-const REGEX_ID = /@id:\s*([^\s\n]+)/;
-const REGEX_STATUS = /@status:\s*(done|in-progress|todo|deprecated)/;
-const REGEX_DEPS = /@deps:\s*\[([^\]]*)\]/;
-const REGEX_SPEC = /@spec:\s*([\s\S]*?)(?=\n\s*@\w+:|$)/;
-const REGEX_SKILLS = /@skills:\s*\[([^\]]*)\]/;
-
-// Configuration: Code file extensions to search
-const CODE_EXTENSIONS = new Set([
-  '.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs',
-  '.py', '.rb', '.java', '.c', '.cpp', '.cc', '.cxx', '.h', '.hpp',
-  '.cs', '.go', '.rs', '.php', '.swift', '.kt', '.kts',
-  '.scala', '.sh', '.bash', '.zsh', '.fish',
-  '.vue', '.svelte', '.astro',
-  '.sql', '.r', '.m', '.mm',
-  '.dart', '.lua', '.pl', '.pm',
-]);
-
-// Configuration: Directories to skip during traversal
-const SKIP_DIRECTORIES = new Set([
-  'node_modules', '.git', 'dist', 'build', '.next', 
-  'coverage', '.cache', '.vscode', '.idea', 'out',
-  'target', 'bin', 'obj', '__pycache__', '.pytest_cache',
-]);
-
-/**
- * Represents a metadata block extracted from code comments
- */
-export interface MetadataBlock {
-  id?: string;
-  status?: Status;
-  deps?: string[];
-  spec?: string;
-  skills?: string[];
-  [key: string]: any; // Allow additional custom fields
-}
-
-/**
- * Represents metadata with its location in a file
- */
-export interface MetadataWithLocation {
-  metadata: MetadataBlock;
-  lineNumber: number;
-  rawComment: string;
-}
-
-/**
- * Result from grepping the codebase
- */
-export interface GrepResult {
-  filePath: string;
-  metadata: MetadataBlock;
-  lineNumber: number;
-  rawComment: string;
-}
-
-/**
- * Options for filtering grep results
- */
-export interface GrepOptions {
-  status?: string;
-  skills?: string[];
-  pattern?: string; // glob pattern for file filtering
-  extensions?: string[]; // file extensions to search (e.g., ['.ts', '.js'])
-}
+import { scanFileForMetadataWithOptions } from "./helpers/scanFileForMetadata";
+import type {
+  MetadataBlock,
+  MetadataWithLocation,
+  GrepOptions,
+  GrepResult,
+} from "./interfaces";
+import type { Priority, Progress } from "./types";
+import {
+  CODE_EXTENSIONS,
+  SKIP_DIRECTORIES,
+  REGEX_DEPS,
+  REGEX_ID,
+  REGEX_PRIORITY,
+  REGEX_PROGRESS,
+  REGEX_SKILLS,
+  REGEX_SPEC,
+  REGEX_TESTS,
+} from "./constants";
 
 /**
  * Parses a comment block and extracts metadata using @tag: value format
  *
  * Example:
- *   // @status: in-progress
+ *   // @priority: high
+ *   // @progress: 75
  *   // @deps: ["auth-provider", "db-client"]
+ *   // @tests: ["auth.test.ts"]
  *   // @spec: This module handles user session validation.
  *
  * @param commentBlock - The comment block to parse
@@ -85,28 +38,36 @@ export interface GrepOptions {
 export function parseCommentBlock(commentBlock: string): MetadataBlock | null {
   // Clean the comment block by removing comment markers
   const cleanedBlock = commentBlock
-    .split('\n')
-    .map(line => {
+    .split("\n")
+    .map((line) => {
       let cleaned = line.trim();
       // Remove common comment markers
-      cleaned = cleaned.replace(/^\/\*\*?/, ''); // Remove /* or /**
-      cleaned = cleaned.replace(/^\*\//, '');     // Remove */
-      cleaned = cleaned.replace(/^\*\s?/, '');    // Remove leading * (JSDoc style)
-      cleaned = cleaned.replace(/^\/\/\/?/, '');  // Remove // or ///
-      cleaned = cleaned.replace(/^#/, '');        // Remove # (Python/Shell style)
+      cleaned = cleaned.replace(/^\/\*\*?/, ""); // Remove /* or /**
+      cleaned = cleaned.replace(/^\*\//, ""); // Remove */
+      cleaned = cleaned.replace(/^\*\s?/, ""); // Remove leading * (JSDoc style)
+      cleaned = cleaned.replace(/^\/\/\/?/, ""); // Remove // or ///
+      cleaned = cleaned.replace(/^#/, ""); // Remove # (Python/Shell style)
       return cleaned.trim();
     })
-    .join('\n');
+    .join("\n");
 
   // finding id tag using pre-compiled regex
   const id: string | undefined = cleanedBlock.match(REGEX_ID)?.[1];
 
-  // finding status tag using pre-compiled regex
-  const status: Status = cleanedBlock.match(REGEX_STATUS)?.[1] as Status;
+  // finding priority tag using pre-compiled regex
+  const priority: Priority | undefined = cleanedBlock.match(REGEX_PRIORITY)?.[1] as Priority;
+
+  // finding progress tag using pre-compiled regex
+  const progressMatch = cleanedBlock.match(REGEX_PROGRESS);
+  const progress: Progress | undefined = progressMatch?.[1] ? parseInt(progressMatch[1], 10) : undefined;
 
   // finding deps tag using helper function
   const depsMatch = cleanedBlock.match(REGEX_DEPS);
   const deps = parseArrayTag(depsMatch);
+
+  // finding tests tag using helper function
+  const testsMatch = cleanedBlock.match(REGEX_TESTS);
+  const tests = parseArrayTag(testsMatch);
 
   // finding spec tag (supports multiline) using pre-compiled regex
   let spec: string | undefined = cleanedBlock.match(REGEX_SPEC)?.[1];
@@ -114,10 +75,10 @@ export function parseCommentBlock(commentBlock: string): MetadataBlock | null {
   // Clean up spec: remove extra whitespace and normalize line breaks
   if (spec) {
     spec = spec
-      .split('\n')
-      .map(line => line.trim())
-      .filter(line => line.length > 0)
-      .join(' ')
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0)
+      .join(" ")
       .trim();
   }
 
@@ -128,14 +89,16 @@ export function parseCommentBlock(commentBlock: string): MetadataBlock | null {
   const skills = parseArrayTag(skillsMatch);
 
   // Return null if no metadata tags were found
-  if (!id && !status && !deps && !spec && !skills) {
+  if (!id && !priority && !progress && !deps && !tests && !spec && !skills) {
     return null;
   }
 
   return {
     id,
-    status,
+    priority,
+    progress,
     deps,
+    tests,
     spec,
     skills,
   };
@@ -153,9 +116,12 @@ export function extractMetadata(fileContent: string): MetadataWithLocation[] {
 
   for (const { block, lineNumber } of commentBlocks) {
     const metadata = parseCommentBlock(block);
-    
+
     // Only include blocks that have at least one metadata tag
-    if (metadata && Object.keys(metadata).some(key => metadata[key] !== undefined)) {
+    if (
+      metadata &&
+      Object.keys(metadata).some((key) => metadata[key] !== undefined)
+    ) {
       results.push({
         metadata,
         lineNumber,
@@ -179,10 +145,16 @@ export async function grepCodebase(
   options?: GrepOptions,
 ): Promise<GrepResult[]> {
   const results: GrepResult[] = [];
-  
+
   // Use custom extensions if provided, otherwise use default
-  const extensionsToSearch = options?.extensions 
-    ? new Set(options.extensions.map(ext => ext.toLowerCase().startsWith('.') ? ext.toLowerCase() : `.${ext.toLowerCase()}`))
+  const extensionsToSearch = options?.extensions
+    ? new Set(
+        options.extensions.map((ext) =>
+          ext.toLowerCase().startsWith(".")
+            ? ext.toLowerCase()
+            : `.${ext.toLowerCase()}`,
+        ),
+      )
     : CODE_EXTENSIONS;
 
   async function traverseDirectory(dir: string): Promise<void> {
@@ -193,7 +165,7 @@ export async function grepCodebase(
       await Promise.all(
         entries.map(async (entry) => {
           const fullPath = join(dir, entry);
-          
+
           try {
             const stats = await stat(fullPath);
 
@@ -204,76 +176,29 @@ export async function grepCodebase(
               }
             } else if (stats.isFile()) {
               const ext = extname(fullPath).toLowerCase();
-              
+
               // Check if it's a code file with the specified extensions
               if (extensionsToSearch.has(ext)) {
-                // Apply pattern filter if provided
-                if (options?.pattern && !minimatch(fullPath, options.pattern)) {
-                  return;
-                }
-
-                try {
-                  const content = await readFile(fullPath, 'utf-8');
-                  const metadataBlocks = extractMetadata(content);
-
-                  for (const { metadata, lineNumber, rawComment } of metadataBlocks) {
-                    // Apply status filter
-                    if (options?.status && metadata.status !== options.status) {
-                      continue;
-                    }
-
-                    // Apply skills filter
-                    if (options?.skills && options.skills.length > 0) {
-                      if (!metadata.skills || !options.skills.some(skill => metadata.skills?.includes(skill))) {
-                        continue;
-                      }
-                 }
-
-                    results.push({
-                      filePath: fullPath,
-                      metadata,
-                      lineNumber,
-                      rawComment,
-                    });
-                  }
-                } catch (error) {
-                  // Silently skip files that can't be read (e.g., binary files, permission issues)
-                  console.warn(`Warning: Could not read file ${fullPath}:`, error);
-                }
+                await scanFileForMetadataWithOptions(
+                  fullPath,
+                  results,
+                  options,
+                ).catch((error) => {
+                  console.warn(`Warning: Failed to scan ${fullPath}:`, error);
+                });
               }
             }
           } catch (error) {
             // Skip entries that can't be accessed
             console.warn(`Warning: Could not access ${fullPath}:`, error);
           }
-        })
+        }),
       );
     } catch (error) {
       // Silently skip directories that can't be read (e.g., missing, permission issues)
-      // Don't log error for missing directories to avoid noise in tests
     }
   }
 
   await traverseDirectory(directory);
   return results;
-}
-
-/**
- * Helper: Parses a value from string (handles arrays, booleans, numbers, strings)
- */
-function parseValue(value: string): any {
-  const trimmed = value.trim();
-
-  // Try to parse as JSON first (handles arrays, objects, booleans, numbers, null)
-  try {
-    return JSON.parse(trimmed);
-  } catch {
-    // If JSON parsing fails, return as string
-    // Remove surrounding quotes if present
-    if ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-        (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
-      return trimmed.slice(1, -1);
-    }
-    return trimmed;
-  }
 }
