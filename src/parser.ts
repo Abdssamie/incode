@@ -1,8 +1,15 @@
-import { readFileSync, readdirSync, statSync } from "fs";
+import { readFile, readdir, stat } from "fs/promises";
 import { join, extname } from "path";
 import { minimatch } from "minimatch";
 
 export type Status = "done" | "in-progress" | "todo" | "deprecated";
+
+// Pre-compiled regex patterns for better performance
+const REGEX_ID = /@id:\s*([^\s\n]+)/;
+const REGEX_STATUS = /@status:\s*(done|in-progress|todo|deprecated)/;
+const REGEX_DEPS = /@deps:\s*\[([^\]]*)\]/;
+const REGEX_SPEC = /@spec:\s*([\s\S]*?)(?=\n\s*@\w+:|$)/;
+const REGEX_SKILLS = /@skills:\s*\[([^\]]*)\]/;
 
 /**
  * Represents a metadata block extracted from code comments
@@ -45,6 +52,25 @@ export interface GrepOptions {
 }
 
 /**
+ * Helper function to parse array tags (deps, skills)
+ */
+function parseArrayTag(match: RegExpMatchArray | null): string[] | undefined {
+  if (!match || match[1] === undefined) {
+    return undefined;
+  }
+  
+  const arrayString = match[1].trim();
+  if (arrayString.length === 0) {
+    return [];
+  }
+  
+  return arrayString
+    .split(",")
+    .map((s) => s.trim().replace(/^["']|["']$/g, ""))
+    .filter(s => s.length > 0);
+}
+
+/**
  * Parses a comment block and extracts metadata using @tag: value format
  *
  * Example:
@@ -71,31 +97,18 @@ export function parseCommentBlock(commentBlock: string): MetadataBlock | null {
     })
     .join('\n');
 
-  // finding id tag
-  const id: string | undefined = cleanedBlock.match(/@id:\s*([^\s\n]+)/)?.[1];
+  // finding id tag using pre-compiled regex
+  const id: string | undefined = cleanedBlock.match(REGEX_ID)?.[1];
 
-  // finding status tag
-  const status: Status = cleanedBlock.match(
-    /@status:\s*(done|in-progress|todo|deprecated)/,
-  )?.[1] as Status;
+  // finding status tag using pre-compiled regex
+  const status: Status = cleanedBlock.match(REGEX_STATUS)?.[1] as Status;
 
-  // finding deps tag
-  const depsMatch = cleanedBlock.match(/@deps:\s*\[([^\]]*)\]/);
-  let deps: string[] | undefined = undefined;
-  
-  if (depsMatch && depsMatch[1] !== undefined) {
-    const depsString = depsMatch[1].trim();
-    if (depsString.length === 0) {
-      deps = [];
-    } else {
-      deps = depsString.split(",").map((s) => s.trim().replace(/^["']|["']$/g, "")).filter(s => s.length > 0);
-    }
-  }
+  // finding deps tag using helper function
+  const depsMatch = cleanedBlock.match(REGEX_DEPS);
+  const deps = parseArrayTag(depsMatch);
 
-  // finding spec tag (supports multiline)
-  let spec: string | undefined = cleanedBlock.match(
-    /@spec:\s*([\s\S]*?)(?=\n\s*@\w+:|$)/,
-  )?.[1];
+  // finding spec tag (supports multiline) using pre-compiled regex
+  let spec: string | undefined = cleanedBlock.match(REGEX_SPEC)?.[1];
 
   // Clean up spec: remove extra whitespace and normalize line breaks
   if (spec) {
@@ -109,18 +122,9 @@ export function parseCommentBlock(commentBlock: string): MetadataBlock | null {
 
   spec = spec && spec.length > 0 ? spec : undefined;
 
-  // finding skills tag
-  const skillsMatch = cleanedBlock.match(/@skills:\s*\[([^\]]*)\]/);
-  let skills: string[] | undefined = undefined;
-  
-  if (skillsMatch && skillsMatch[1] !== undefined) {
-    const skillsString = skillsMatch[1].trim();
-    if (skillsString.length === 0) {
-      skills = [];
-    } else {
-      skills = skillsString.split(",").map((s) => s.trim().replace(/^["']|["']$/g, "")).filter(s => s.length > 0);
-    }
-  }
+  // finding skills tag using helper function
+  const skillsMatch = cleanedBlock.match(REGEX_SKILLS);
+  const skills = parseArrayTag(skillsMatch);
 
   // Return null if no metadata tags were found
   if (!id && !status && !deps && !spec && !skills) {
@@ -186,75 +190,79 @@ export async function grepCodebase(
     '.dart', '.lua', '.pl', '.pm',
   ]);
 
-  function traverseDirectory(dir: string) {
+  // Directories to skip
+  const skipDirs = new Set(['node_modules', '.git', 'dist', 'build', '.next', 'coverage', '.cache']);
+
+  async function traverseDirectory(dir: string): Promise<void> {
     try {
-      const entries = readdirSync(dir);
+      const entries = await readdir(dir);
 
-      for (const entry of entries) {
-        const fullPath = join(dir, entry);
-        
-        try {
-          const stat = statSync(fullPath);
+      // Process all entries in parallel
+      await Promise.all(
+        entries.map(async (entry) => {
+          const fullPath = join(dir, entry);
+          
+          try {
+            const stats = await stat(fullPath);
 
-          if (stat.isDirectory()) {
-            // Skip common directories that shouldn't be searched
-            if (!['node_modules', '.git', 'dist', 'build', '.next', 'coverage', '.cache'].includes(entry)) {
-              traverseDirectory(fullPath);
-            }
-          } else if (stat.isFile()) {
-            const ext = extname(fullPath).toLowerCase();
-            
-            // Check if it's a code file
-            if (codeExtensions.has(ext)) {
-              // Apply pattern filter if provided
-              if (options?.pattern) {
-                if (!minimatch(fullPath, options.pattern)) {
-                  continue;
-                }
+            if (stats.isDirectory()) {
+              // Skip common directories that shouldn't be searched
+              if (!skipDirs.has(entry)) {
+                await traverseDirectory(fullPath);
               }
+            } else if (stats.isFile()) {
+              const ext = extname(fullPath).toLowerCase();
+              
+              // Check if it's a code file
+              if (codeExtensions.has(ext)) {
+                // Apply pattern filter if provided
+                if (options?.pattern && !minimatch(fullPath, options.pattern)) {
+                  return;
+                }
 
-              try {
-                const content = readFileSync(fullPath, 'utf-8');
-                const metadataBlocks = extractMetadata(content);
+                try {
+                  const content = await readFile(fullPath, 'utf-8');
+                  const metadataBlocks = extractMetadata(content);
 
-                for (const { metadata, lineNumber, rawComment } of metadataBlocks) {
-                  // Apply status filter
-                  if (options?.status && metadata.status !== options.status) {
-                    continue;
-                  }
-
-                  // Apply skills filter
-                  if (options?.skills && options.skills.length > 0) {
-                    if (!metadata.skills || !options.skills.some(skill => metadata.skills?.includes(skill))) {
+                  for (const { metadata, lineNumber, rawComment } of metadataBlocks) {
+                    // Apply status filter
+                    if (options?.status && metadata.status !== options.status) {
                       continue;
                     }
-                  }
 
-                  results.push({
-                    filePath: fullPath,
-                    metadata,
-                    lineNumber,
-                    rawComment,
-                  });
+                    // Apply skills filter
+                    if (options?.skills && options.skills.length > 0) {
+                      if (!metadata.skills || !options.skills.some(skill => metadata.skills?.includes(skill))) {
+                        continue;
+                      }
+                    }
+
+                    results.push({
+                      filePath: fullPath,
+                      metadata,
+                      lineNumber,
+                      rawComment,
+                    });
+                  }
+                } catch (error) {
+                  // Silently skip files that can't be read (e.g., binary files, permission issues)
+                  console.warn(`Warning: Could not read file ${fullPath}:`, error);
                 }
-              } catch (error) {
-                // Silently skip files that can't be read (e.g., binary files, permission issues)
-                console.warn(`Warning: Could not read file ${fullPath}:`, error);
               }
             }
+          } catch (error) {
+            // Skip entries that can't be accessed
+            console.warn(`Warning: Could not access ${fullPath}:`, error);
           }
-        } catch (error) {
-          // Skip entries that can't be accessed
-          console.warn(`Warning: Could not access ${fullPath}:`, error);
-        }
-      }
+        })
+      );
     } catch (error) {
       // Silently skip directories that can't be read (e.g., missing, permission issues)
       // Don't log error for missing directories to avoid noise in tests
     }
   }
 
-  traverseDirectory(directory);
+  await traverseDirectory(directory);
   return results;
 }
 
