@@ -103,6 +103,36 @@ describe('Comment Block Parser - TDD', () => {
       expect(result?.status).toBeUndefined()
       expect(result?.deps).toEqual(['test'])
     })
+
+    it('should be case-sensitive and ignore @Status vs @status', () => {
+      const input = `// @Status: done`
+      const result = parseCommentBlock(input)
+      expect(result?.status).toBeUndefined()
+    })
+
+    it('should handle mixed quotes in array tags', () => {
+      const input = `// @deps: ['auth', "db"]`
+      const result = parseCommentBlock(input)
+      expect(result?.deps).toEqual(['auth', 'db'])
+    })
+
+    it('should handle trailing commas in array tags', () => {
+      const input = `// @skills: ["react", "vue",]`
+      const result = parseCommentBlock(input)
+      expect(result?.skills).toEqual(['react', 'vue'])
+    })
+
+    it('should parse spec containing email addresses or other @ symbols', () => {
+      const input = `// @spec: Contact support@example.com for help`
+      const result = parseCommentBlock(input)
+      expect(result?.spec).toBe('Contact support@example.com for help')
+    })
+
+    it('should handle messy whitespace in array tags', () => {
+      const input = `// @deps: [  "a"  ,   "b"   ]`
+      const result = parseCommentBlock(input)
+      expect(result?.deps).toEqual(['a', 'b'])
+    })
   })
 
   describe('extractMetadata', () => {
@@ -196,6 +226,14 @@ function foo() {
       const results = extractMetadata(fileContent)
       
       expect(results).toEqual([])
+    })
+
+    it('should ignore comments inside strings containing escaped quotes', () => {
+      const fileContent = `
+const str = "This has a \\"quote\\" and // @status: todo inside";
+`
+      const results = extractMetadata(fileContent)
+      expect(results).toHaveLength(0)
     })
   })
 

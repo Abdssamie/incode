@@ -1,10 +1,11 @@
 import { readFile, readdir, stat } from "fs/promises";
 import { join, extname } from "path";
 import { minimatch } from "minimatch";
+import { parseArrayTag } from "./helpers/parseArrayTag";
+import { extractCommentBlocks } from "./helpers/extractCommentBlocks";
 
 export type Status = "done" | "in-progress" | "todo" | "deprecated";
 
-// Pre-compiled regex patterns for better performance
 const REGEX_ID = /@id:\s*([^\s\n]+)/;
 const REGEX_STATUS = /@status:\s*(done|in-progress|todo|deprecated)/;
 const REGEX_DEPS = /@deps:\s*\[([^\]]*)\]/;
@@ -68,25 +69,6 @@ export interface GrepOptions {
   skills?: string[];
   pattern?: string; // glob pattern for file filtering
   extensions?: string[]; // file extensions to search (e.g., ['.ts', '.js'])
-}
-
-/**
- * Helper function to parse array tags (deps, skills)
- */
-function parseArrayTag(match: RegExpMatchArray | null): string[] | undefined {
-  if (!match || match[1] === undefined) {
-    return undefined;
-  }
-  
-  const arrayString = match[1].trim();
-  if (arrayString.length === 0) {
-    return [];
-  }
-  
-  return arrayString
-    .split(",")
-    .map((s) => s.trim().replace(/^["']|["']$/g, ""))
-    .filter(s => s.length > 0);
 }
 
 /**
@@ -274,143 +256,6 @@ export async function grepCodebase(
 
   await traverseDirectory(directory);
   return results;
-}
-
-/**
- * Helper: Builds a map of positions that are inside string literals
- * This is more efficient than checking each position individually (O(n) vs O(n²))
- */
-function buildStringLiteralMap(content: string): Set<number> {
-  const stringPositions = new Set<number>();
-  let inSingleQuote = false;
-  let inDoubleQuote = false;
-  let inBacktick = false;
-  let escaped = false;
-
-  for (let i = 0; i < content.length; i++) {
-    const char = content[i];
-    
-    // Mark current position if inside a string
-    if (inSingleQuote || inDoubleQuote || inBacktick) {
-      stringPositions.add(i);
-    }
-    
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-
-    if (char === '\\') {
-      escaped = true;
-      continue;
-    }
-
-    if (char === "'" && !inDoubleQuote && !inBacktick) {
-      inSingleQuote = !inSingleQuote;
-    } else if (char === '"' && !inSingleQuote && !inBacktick) {
-      inDoubleQuote = !inDoubleQuote;
-    } else if (char === '`' && !inSingleQuote && !inDoubleQuote) {
-      inBacktick = !inBacktick;
-    }
-  }
-
-  return stringPositions;
-}
-
-/**
- * Helper: Extracts comment blocks from content
- */
-function extractCommentBlocks(
-  content: string,
-): Array<{ block: string; lineNumber: number }> {
-  const blocks: Array<{ block: string; lineNumber: number }> = [];
-  const lines = content.split('\n');
-  
-  // Build string literal map once for O(n) instead of O(n²)
-  const stringLiteralMap = buildStringLiteralMap(content);
-  
-  let currentOffset = 0;
-  let i = 0;
-
-  while (i < lines.length) {
-    const line = lines[i] ?? '';
-    
-    if (line.trim().length === 0) {
-      currentOffset += line.length + 1;
-      i++;
-      continue;
-    }
-    
-    const trimmedLine = line.trim();
-    
-    // Check if we're in a string literal at the start of this line
-    const position = currentOffset + line.indexOf(trimmedLine);
-    if (stringLiteralMap.has(position)) {
-      currentOffset += line.length + 1;
-      i++;
-      continue;
-    }
-
-    // Multi-line comment blocks (/* */ or /** */)
-    if (trimmedLine.startsWith('/*') || trimmedLine.startsWith('/**')) {
-      let block = '';
-      const startLine = i;
-      let foundEnd = false;
-
-      while (i < lines.length) {
-        const currentLine = lines[i] ?? '';
-        
-        block += currentLine + '\n';
-        
-        if (currentLine.includes('*/')) {
-          foundEnd = true;
-          currentOffset += currentLine.length + 1;
-          i++;
-          break;
-        }
-        currentOffset += currentLine.length + 1;
-        i++;
-      }
-
-      if (foundEnd) {
-        blocks.push({ block: block.trim(), lineNumber: startLine + 1 });
-      }
-      continue;
-    }
-
-    // Consecutive single-line comments (//, ///, #)
-    if (trimmedLine.startsWith('//') || trimmedLine.startsWith('///') || trimmedLine.startsWith('#')) {
-      let block = '';
-      const startLine = i;
-      const commentPrefix = trimmedLine.startsWith('#') ? '#' : '//';
-
-      while (i < lines.length) {
-        const currentLine = lines[i] ?? '';
-        const currentTrimmed = currentLine.trim();
-        
-        // Check for the same comment style
-        const isComment = commentPrefix === '#' 
-          ? currentTrimmed.startsWith('#')
-          : (currentTrimmed.startsWith('//') || currentTrimmed.startsWith('///'));
-
-        if (!isComment) {
-          break;
-        }
-
-        block += currentLine + '\n';
-        currentOffset += currentLine.length + 1;
-        i++;
-      }
-
-      blocks.push({ block: block.trim(), lineNumber: startLine + 1 });
-      continue;
-    }
-
-    currentOffset += line.length + 1;
-    i++;
-  }
-
-  return blocks;
 }
 
 /**

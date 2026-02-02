@@ -46,6 +46,7 @@ export function buildStringLiteralRanges(content: string): { start: number; end:
         const next = content[i + 1];
 
         // 1. If we hit a comment first, skip to the end of the comment
+        // Handling // and /* comments
         if (char === '/' && (next === '/' || next === '*')) {
             if (next === '/') {
                 i = content.indexOf('\n', i); // Skip to end of line
@@ -55,7 +56,14 @@ export function buildStringLiteralRanges(content: string): { start: number; end:
                 if (i === -1) break;
                 i += 1; // Move to the '/' of '*/'
             }
-        } 
+        }
+        // Handling python/shell style comments starting with #
+        else if (char === "#") {
+            // Handle single-line comments starting with #
+            i = content.indexOf('\n', i); // Skip to end of line
+            if (i === -1) break;
+        }
+        
         // 2. If we hit a quote first, we are in a string
         else if (char === "'" || char === '"' || char === '`') {
             const quoteType = char;
